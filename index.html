@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>工件 3D・選機・工時｜Priminer</title>
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+:root{--bg:#f4f6f3;--panel:#fff;--ink:#1d2320;--mute:#6b746f;--line:#e2e6e1;--accent:#7fa82a}
+@media (prefers-color-scheme:dark){:root{--bg:#141716;--panel:#1e2220;--ink:#e8ece9;--mute:#9aa49e;--line:#2c322f;--accent:#a6ce39}}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;min-height:100dvh;padding:16px}
+form{width:100%;max-width:380px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:24px 20px}
+h1{font-size:20px;margin:0 0 4px}
+p{margin:0 0 16px;color:var(--mute);font-size:14px}
+label{display:block;margin-bottom:6px}
+.row{display:flex;gap:8px}
+input[type=password],input[type=text]{flex:1;min-width:0;font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink)}
+button{font:inherit;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--ink);padding:10px 12px;cursor:pointer;white-space:nowrap}
+#go{width:100%;background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;margin-top:14px}
+button:disabled{opacity:.6;cursor:default}
+.check{display:flex;align-items:center;gap:8px;margin:12px 0 0;font-size:14px}
+.check input{width:18px;height:18px;margin:0}
+#err{color:#c0392b;margin:12px 0 0;font-size:14px;min-height:1.5em}
+</style>
+</head>
+<body>
+<form id="f">
+  <h1>工件 3D・選機・工時</h1>
+  <p>Priminer 內部工具，請輸入密碼。</p>
+  <input type="text" name="username" autocomplete="username" value="priminer" hidden>
+  <label for="pw">密碼</label>
+  <div class="row">
+    <input type="password" id="pw" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+    <button type="button" id="eye" aria-pressed="false">顯示</button>
+  </div>
+  <label class="check"><input type="checkbox" id="keep"> 在這台裝置記住</label>
+  <button type="submit" id="go">開啟</button>
+  <div id="err" role="alert"></div>
+  <noscript><p>請開啟瀏覽器的 JavaScript。</p></noscript>
+</form>
+<script>
+// 這一頁不能用 module 或 importmap，解鎖後要把整頁換成工具頁
+(() => {
+  const $ = id => document.getElementById(id);
+  const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+  function store(mode, fn) {
+    return new Promise((res, rej) => {
+      const q = indexedDB.open('priminer-stp', 1);
+      q.onupgradeneeded = () => q.result.createObjectStore('k');
+      q.onerror = () => rej(q.error);
+      q.onsuccess = () => {
+        const tx = q.result.transaction('k', mode), r = fn(tx.objectStore('k'));
+        tx.oncomplete = () => { q.result.close(); res(r.result); };
+        tx.onerror = tx.onabort = () => { q.result.close(); rej(tx.error); };
+      };
+    });
+  }
+  const load = async () => {
+    const r = await fetch('data.enc.json', { cache: 'no-cache' });
+    if (!r.ok) throw new Error('http ' + r.status);
+    return r.json();
+  };
+  const derive = async (pw, d) => {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes(d.salt), iterations: d.iter },
+      base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);   // 金鑰不可匯出
+  };
+  const decrypt = async (key, d) =>
+    new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes(d.iv) }, key, bytes(d.ct)));
+  const show = html => { document.open(); document.write(html); document.close(); };
+
+  function busy(on) {
+    $('go').disabled = $('pw').disabled = on;
+    $('go').textContent = on ? '解鎖中…' : '開啟';
+  }
+
+  $('eye').onclick = () => {
+    const see = $('pw').type === 'password';
+    $('pw').type = see ? 'text' : 'password';
+    $('eye').textContent = see ? '隱藏' : '顯示';
+    $('eye').setAttribute('aria-pressed', see);
+  };
+
+  $('f').onsubmit = async e => {
+    e.preventDefault();
+    const pw = $('pw').value.trim();
+    if (!pw || $('go').disabled) return;
+    $('err').textContent = '';
+    if (!window.crypto || !crypto.subtle) { $('err').textContent = '這個瀏覽器無法解密，請用 https 網址，並用新版 Safari 或 Chrome。'; return; }
+    busy(true);
+    let data, key, html;
+    try { data = await load(); }
+    catch (x) { busy(false); $('err').textContent = '讀不到資料，請檢查網路後再試一次'; return; }
+    try { key = await derive(pw, data); html = await decrypt(key, data); }
+    catch (x) { busy(false); $('err').textContent = '密碼不對，請再試一次'; $('pw').select(); return; }
+    try {
+      if ($('keep').checked) await store('readwrite', s => s.put({ salt: data.salt, key }, 'key'));
+      else await store('readwrite', s => s.clear());
+    } catch (x) { /* 無痕模式等無法儲存：照常開啟 */ }
+    show(html);
+  };
+
+  // 以前勾過「記住」：直接開啟；密碼換過就清掉，重新詢問
+  (async () => {
+    let saved;
+    try { saved = await store('readonly', s => s.get('key')); } catch (x) { saved = null; }
+    if (!saved) { $('pw').focus(); return; }
+    busy(true);
+    let html;
+    try {
+      const data = await load();
+      try {
+        if (saved.salt !== data.salt) throw new Error('changed');
+        html = await decrypt(saved.key, data);
+      } catch (x) {
+        try { await store('readwrite', s => s.clear()); } catch (y) {}
+        $('err').textContent = '密碼已更換，請重新輸入';
+      }
+    } catch (x) { $('err').textContent = '讀不到資料，請檢查網路後再試一次'; }
+    if (html) show(html); else { busy(false); $('pw').focus(); }
+  })();
+})();
+</script>
+</body>
+</html>
